@@ -3,12 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..contracts import AllocationContext, ElevatorSnapshot, Stop
+from ..motion import Milliseconds
 
 
 @dataclass
 class RouteProjection:
-    pickup_times: dict[str, int]
-    arrival_times: dict[str, int]
+    pickup_times: dict[str, Milliseconds]
+    arrival_times: dict[str, Milliseconds]
 
 
 def project_route(
@@ -18,10 +19,10 @@ def project_route(
 ) -> RouteProjection | None:
     """Project service times without changing the elevator snapshot."""
     onboard = set(elevator.onboard_ids)
-    pickups: dict[str, int] = {}
-    arrivals: dict[str, int] = {}
+    pickups: dict[str, Milliseconds] = {}
+    arrivals: dict[str, Milliseconds] = {}
 
-    def serve(stop: Stop, service_ms: int) -> bool:
+    def serve(stop: Stop, service_ms: Milliseconds) -> bool:
         for passenger_id in stop.dropoff_ids:
             if passenger_id not in onboard:
                 return False
@@ -36,6 +37,7 @@ def project_route(
 
         return len(onboard) <= elevator.capacity
 
+    motion = context.motion_for(elevator.id)
     floor = elevator.last_floor
     ready_ms = max(context.now_ms, elevator.available_at_ms)
     if elevator.active_stop is not None:
@@ -46,10 +48,18 @@ def project_route(
         ready_ms = elevator.available_at_ms
 
     for stop in pending_stops:
-        service_ms = ready_ms + abs(stop.floor - floor) * context.timing.travel_ms_per_floor
+        if motion is None:
+            delay = abs(stop.floor - floor) * context.timing.travel_ms_per_floor
+            dwell = context.timing.door_dwell_ms
+        else:
+            if stop.floor not in motion.floors:
+                return None
+            delay = motion.service_delay_ms(floor, stop.floor)
+            dwell = motion.dwell_ms(stop.dropoff_ids + stop.pickup_ids, seed=None)
+        service_ms = ready_ms + delay
         if not serve(stop, service_ms):
             return None
         floor = stop.floor
-        ready_ms = service_ms + context.timing.door_dwell_ms
+        ready_ms = service_ms + dwell
 
     return RouteProjection(pickups, arrivals)

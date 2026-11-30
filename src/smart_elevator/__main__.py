@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .allocation import BaselineAllocator, InsertionAllocator
-from .contracts import GeneratedTraffic, Scenario
+from .contracts import GeneratedTraffic, Scenario, TrafficProfile
 from .generator import RequestGenerator
+from .lecturer import load_config
+from .request_csv import read_requests, write_output, write_requests
 from .scenario import load_scenario
 from .simulator import Simulator
 
@@ -15,15 +18,20 @@ ALLOCATORS = {"insertion": InsertionAllocator, "baseline": BaselineAllocator}
 
 
 def prepare_scenario(
-    path: Path, allocator: str
+    path: Path, allocator: str, requests_path: Path | None = None
 ) -> tuple[Scenario, Callable[[], Simulator]]:
-    scenario = load_scenario(path)
-    traffic = scenario.traffic
-    requests = (
-        RequestGenerator().generate(scenario.building, traffic)
-        if isinstance(traffic, GeneratedTraffic)
-        else traffic
-    )
+    if requests_path is None:
+        scenario = load_scenario(path)
+        traffic = scenario.traffic
+        requests = (
+            RequestGenerator().generate(scenario.building, traffic)
+            if isinstance(traffic, GeneratedTraffic)
+            else traffic
+        )
+    else:
+        config = load_config(path)
+        requests = tuple(request.to_passenger() for request in read_requests(requests_path, config))
+        scenario = config.scenario(requests)
     allocator_factory = ALLOCATORS[allocator]
 
     def create_simulator() -> Simulator:
@@ -32,20 +40,62 @@ def prepare_scenario(
     return scenario, create_simulator
 
 
+def _generate(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="python -m smart_elevator generate")
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--profile", choices=list(TrafficProfile), default=TrafficProfile.MIXED)
+    parser.add_argument("--count", required=True, type=int)
+    parser.add_argument("--duration-ms", required=True, type=int)
+    parser.add_argument("--output", type=Path, default=Path("requests.csv"))
+    args = parser.parse_args(argv)
+    try:
+        if args.output.resolve() == args.config.resolve():
+            raise ValueError("output path must differ from the config path")
+        config = load_config(args.config)
+        requests = RequestGenerator().generate_contract(
+            config, TrafficProfile(args.profile), args.count, args.duration_ms
+        )
+        write_requests(args.output, config, requests)
+    except (OSError, ValueError, ArithmeticError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run the smart elevator simulation.")
-    parser.add_argument("scenario", nargs="?", type=Path, help="scenario JSON path")
-    parser.add_argument("--headless", action="store_true", help="print metrics as JSON")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "generate":
+        return _generate(argv[1:])
+
+    parser = argparse.ArgumentParser(
+        description="Run the smart elevator simulation.",
+        epilog="Use 'generate --help' for the shared-contract request generator.",
+    )
+    parser.add_argument("scenario", nargs="?", type=Path, help="v1 scenario or shared config JSON")
+    parser.add_argument("requests", nargs="?", type=Path, help="shared requests CSV")
+    parser.add_argument("--output", type=Path, help="shared event CSV (default: output.csv)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--headless", action="store_true", help="run without Tkinter")
+    mode.add_argument("--gui", action="store_true", help="open the desktop interface")
     parser.add_argument("--allocator", choices=ALLOCATORS, default="insertion")
     args = parser.parse_args(argv)
 
-    if args.headless:
+    headless = args.headless or (args.requests is not None and not args.gui)
+    if args.output is not None and (args.requests is None or not headless):
+        parser.error("--output requires a headless run with a config JSON and requests CSV")
+
+    if headless:
         if args.scenario is None:
             parser.error("--headless requires a scenario path")
         try:
-            _, create_simulator = prepare_scenario(args.scenario, args.allocator)
+            _, create_simulator = prepare_scenario(args.scenario, args.allocator, args.requests)
             result = create_simulator().run()
-        except (OSError, ValueError, RuntimeError) as exc:
+            if args.requests is not None:
+                output = args.output or Path("output.csv")
+                if output.resolve() in {args.scenario.resolve(), args.requests.resolve()}:
+                    raise ValueError("output path must differ from both input paths")
+                write_output(output, result.snapshot)
+                return 0
+        except (OSError, ValueError, RuntimeError, ArithmeticError) as exc:
             parser.exit(1, f"{parser.prog}: {exc}\n")
         print(json.dumps({
             "completed_count": result.completed_count,
@@ -68,10 +118,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         root = Tk()
     except TclError as exc:
         parser.exit(1, f"{parser.prog}: could not open the GUI ({exc})\n")
-    controller = Controller(lambda path: prepare_scenario(path, args.allocator))
+    controller = Controller(
+        lambda path: prepare_scenario(path, args.allocator),
+        lambda path, requests: prepare_scenario(path, args.allocator, requests),
+    )
     window = ElevatorWindow(root, controller, args.allocator)
     if args.scenario is not None:
-        window.load(args.scenario)
+        window.load(args.scenario, args.requests)
     root.mainloop()
     return 0
 

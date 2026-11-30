@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from ..contracts import AllocationContext, AllocationDecision, Stop
 from ..domain import PassengerRequest
+from ..motion import Milliseconds
 from ._projection import project_route
 
 
@@ -13,10 +14,13 @@ class InsertionAllocator:
     ) -> AllocationDecision | None:
         pickup = Stop(request.origin, (), (request.id,))
         dropoff = Stop(request.destination, (request.id,), ())
-        best_key: tuple[int, str, int, int] | None = None
+        best_key: tuple[Milliseconds, str, int, int] | None = None
         decision = None
 
         for elevator in context.elevators:
+            motion = context.motion_for(elevator.id)
+            if motion is not None and not {request.origin, request.destination} <= motion.floors:
+                continue
             pending = elevator.pending_stops
             original = project_route(elevator, context, pending)
             if original is None:
