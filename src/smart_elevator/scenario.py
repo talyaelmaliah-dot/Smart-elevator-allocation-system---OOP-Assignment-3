@@ -112,7 +112,10 @@ def save_explicit_scenario(
         "building": {
             "floor_count": len(scenario.building.floors),
             "lobby_floor": scenario.building.lobby_floor,
-            "elevators": [asdict(elevator) for elevator in scenario.elevators],
+            "elevators": [
+                {"id": car.id, "start_floor": car.start_floor, "capacity": car.capacity}
+                for car in scenario.elevators
+            ],
         },
         "timing": asdict(scenario.timing),
         "traffic": {

@@ -7,13 +7,23 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from ..contracts import ElevatorSnapshot, PassengerProgress
+from ..lecturer import ElevatorState
+from ..motion import CarMotion, Milliseconds
 from .controller import Controller, completed_metrics
 
 
-def _car_status(car: ElevatorSnapshot, now_ms: int) -> str:
+def _car_status(
+    car: ElevatorSnapshot, now_ms: Milliseconds, motion: CarMotion | None
+) -> str:
     if car.active_stop is not None:
-        return f"To floor {car.active_stop.floor} (ETA {car.arrival_at_ms} ms)"
+        phase = "Opening doors at" if (
+            motion is not None and car.arrival_at_ms is not None
+            and car.arrival_at_ms - now_ms <= motion.door_open_s * 1000
+        ) else "To floor"
+        return f"{phase} {car.active_stop.floor} (open at {car.arrival_at_ms} ms)"
     if car.available_at_ms > now_ms:
+        if motion is not None:
+            return f"Servicing stop until {car.available_at_ms} ms"
         return f"Doors open until {car.available_at_ms} ms"
     return "Idle"
 
@@ -43,6 +53,9 @@ class ElevatorWindow:
         controls = ttk.Frame(body)
         controls.pack(fill="x")
         ttk.Button(controls, text="Load scenario...", command=self._choose).pack(
+            side="left", padx=(0, 12)
+        )
+        ttk.Button(controls, text="Load config + CSV...", command=self._choose_contract).pack(
             side="left", padx=(0, 12)
         )
         self._buttons: dict[str, ttk.Button] = {}
@@ -114,8 +127,22 @@ class ElevatorWindow:
         if path:
             self.load(Path(path))
 
-    def load(self, path: Path) -> None:
-        self._act(lambda: self._controller.load(path))
+    def _choose_contract(self) -> None:
+        self._act(self._controller.pause)
+        config = filedialog.askopenfilename(
+            parent=self._root, title="Load simulation config",
+            filetypes=(("JSON config", "*.json"), ("All files", "*")),
+        )
+        if config:
+            requests = filedialog.askopenfilename(
+                parent=self._root, title="Load requests CSV",
+                filetypes=(("CSV requests", "*.csv"), ("All files", "*")),
+            )
+            if requests:
+                self.load(Path(config), Path(requests))
+
+    def load(self, path: Path, requests_path: Path | None = None) -> None:
+        self._act(lambda: self._controller.load(path, requests_path))
 
     def _act(self, action: Callable[[], None]) -> None:
         if self._timer is not None:
@@ -165,11 +192,14 @@ class ElevatorWindow:
         )
         parked: dict[int, list[str]] = defaultdict(list)
         car_rows = []
+        motions = {spec.id: spec.motion for spec in controller.scenario.elevators}
         for car in snapshot.elevators:
+            motion = motions[car.id]
+            state = ElevatorState.from_snapshot(car, snapshot.now_ms, motion)
             if car.active_stop is None:
                 parked[car.last_floor].append(car.id)
             car_rows.append((
-                car.id, car.last_floor, _car_status(car, snapshot.now_ms),
+                car.id, state.floor, _car_status(car, snapshot.now_ms, motion),
                 f"{len(car.onboard_ids)}/{car.capacity}", ", ".join(car.onboard_ids),
             ))
         waiting: dict[int, list[str]] = defaultdict(list)

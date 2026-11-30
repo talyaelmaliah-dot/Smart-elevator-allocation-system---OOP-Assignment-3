@@ -15,7 +15,7 @@ dev = ["pytest>=7"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-smart_elevator = ["simulation-v1.schema.json"]
+smart_elevator = ["simulation-v1.schema.json", "elevator-contract.schema.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

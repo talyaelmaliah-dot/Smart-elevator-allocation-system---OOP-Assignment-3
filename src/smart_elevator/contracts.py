@@ -5,6 +5,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from .domain import Building, PassengerRequest, Timing
+from .motion import CarMotion, Milliseconds
 
 
 class TrafficProfile(StrEnum):
@@ -27,6 +28,7 @@ class ElevatorSpec:
     id: str
     start_floor: int
     capacity: int
+    motion: CarMotion | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ class Scenario:
     timing: Timing
     elevators: tuple[ElevatorSpec, ...]
     traffic: GeneratedTraffic | tuple[PassengerRequest, ...]
+    seed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -55,17 +58,22 @@ class ElevatorSnapshot:
     last_floor: int
     onboard_ids: tuple[str, ...]
     active_stop: Stop | None
-    arrival_at_ms: int | None
-    available_at_ms: int
+    arrival_at_ms: Milliseconds | None
+    available_at_ms: Milliseconds
     pending_stops: tuple[Stop, ...]
+    departed_at_ms: Milliseconds | None = None
 
 
 @dataclass(frozen=True)
 class AllocationContext:
-    now_ms: int
+    now_ms: Milliseconds
     timing: Timing
     elevators: tuple[ElevatorSnapshot, ...]
     active_requests: tuple[PassengerRequest, ...]
+    elevator_specs: tuple[ElevatorSpec, ...] = ()
+
+    def motion_for(self, elevator_id: str) -> CarMotion | None:
+        return next((car.motion for car in self.elevator_specs if car.id == elevator_id), None)
 
 
 @dataclass(frozen=True)
@@ -84,13 +92,13 @@ class Allocator(Protocol):
 class PassengerProgress:
     request: PassengerRequest
     elevator_id: str | None
-    picked_up_at_ms: int | None
-    arrived_at_ms: int | None
+    picked_up_at_ms: Milliseconds | None
+    arrived_at_ms: Milliseconds | None
 
 
 @dataclass(frozen=True)
 class SimulationSnapshot:
-    now_ms: int
+    now_ms: Milliseconds
     elevators: tuple[ElevatorSnapshot, ...]
     passengers: tuple[PassengerProgress, ...]
     finished: bool
@@ -100,7 +108,7 @@ class SimulationSnapshot:
 class SimulationResult:
     snapshot: SimulationSnapshot
     completed_count: int
-    total_journey_ms: int
+    total_journey_ms: Milliseconds
     mean_journey_ms: float
     mean_wait_ms: float
-    max_journey_ms: int
+    max_journey_ms: Milliseconds

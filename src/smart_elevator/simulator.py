@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from decimal import Decimal
 from enum import IntEnum
 from heapq import heappop, heappush
 from itertools import count
@@ -16,6 +17,7 @@ from .contracts import (
     Stop,
 )
 from .domain import Elevator, PassengerRequest
+from .motion import Milliseconds
 
 
 class _Event(IntEnum):
@@ -37,11 +39,12 @@ class Simulator:
         self._allocator = allocator
         self._now_ms = 0
         self._sequence = count()
-        self._events: list[tuple[int, _Event, str, int]] = []
+        self._events: list[tuple[Milliseconds, _Event, str, int]] = []
         self._fleet = {
             spec.id: Elevator(spec.id, spec.start_floor, spec.capacity)
             for spec in sorted(scenario.elevators, key=lambda spec: spec.id)
         }
+        self._motion = {spec.id: spec.motion for spec in scenario.elevators}
         self._requests: dict[str, PassengerRequest] = {}
         self._passengers: dict[str, PassengerProgress] = {}
         self._waiting: dict[str, PassengerRequest] = {}
@@ -52,16 +55,26 @@ class Simulator:
                 raise ValueError("request ID must be a nonempty string")
             if request.id in self._requests:
                 raise ValueError(f"duplicate request ID: {request.id!r}")
-            if type(request.requested_at_ms) is not int or request.requested_at_ms < 0:
+            timestamp = request.requested_at_ms
+            valid = type(timestamp) is int or (
+                scenario.seed is not None and isinstance(timestamp, Decimal)
+                and timestamp.is_finite()
+            )
+            if not valid or timestamp < 0:
                 raise ValueError(f"invalid request timestamp for {request.id!r}")
             scenario.building.floor(request.origin)
             scenario.building.floor(request.destination)
             if request.origin == request.destination:
                 raise ValueError(f"request {request.id!r} has identical endpoints")
+            if scenario.seed is not None and not any(
+                motion is not None and {request.origin, request.destination} <= motion.floors
+                for motion in self._motion.values()
+            ):
+                raise ValueError(f"no elevator serves both endpoints of request {request.id!r}")
             self._requests[request.id] = request
             self._schedule(request.requested_at_ms, _Event.SUBMISSION, request.id)
 
-    def _schedule(self, time_ms: int, event: _Event, id_: str) -> None:
+    def _schedule(self, time_ms: Milliseconds, event: _Event, id_: str) -> None:
         heappush(self._events, (time_ms, event, id_, next(self._sequence)))
 
     def snapshot(self) -> SimulationSnapshot:
@@ -77,23 +90,24 @@ class Simulator:
             return self._snapshot_after_step()
 
         self._now_ms = self._events[0][0]
-        while self._events and self._events[0][0] == self._now_ms:
-            _, event, id_, _ = heappop(self._events)
-            if event == _Event.ARRIVAL:
-                car = self._fleet[id_]
-                assert car.active_stop is not None
-                self._serve(car, car.active_stop)
-            elif event == _Event.DWELL_END:
-                self._fleet[id_].available_at_ms = 0
-            else:
-                request = self._requests[id_]
-                self._passengers[id_] = PassengerProgress(request, None, None, None)
-                self._waiting[id_] = request
-                self._active[id_] = request
-
         while True:
+            while self._events and self._events[0][0] == self._now_ms:
+                _, event, id_, _ = heappop(self._events)
+                if event == _Event.ARRIVAL:
+                    car = self._fleet[id_]
+                    assert car.active_stop is not None
+                    self._serve(car, car.active_stop)
+                elif event == _Event.DWELL_END:
+                    self._fleet[id_].available_at_ms = 0
+                else:
+                    request = self._requests[id_]
+                    self._passengers[id_] = PassengerProgress(request, None, None, None)
+                    self._waiting[id_] = request
+                    self._active[id_] = request
+
             self._dispatch()
-            if not self._start_ready_cars():
+            changed = self._start_ready_cars()
+            if not changed and (not self._events or self._events[0][0] != self._now_ms):
                 return self._snapshot_after_step()
 
     def _snapshot_after_step(self) -> SimulationSnapshot:
@@ -108,8 +122,11 @@ class Simulator:
                 self._scenario.timing,
                 tuple(car.snapshot() for car in self._fleet.values()),
                 tuple(self._active.values()),
+                self._scenario.elevators,
             )
             decision = self._allocator.allocate(request, context)
+            if decision is None and self._scenario.seed is not None:
+                raise ValueError(f"allocator must assign request {request.id!r} at submission")
             if decision is not None:
                 car = self._validate_decision(request, decision)
                 car.pending_stops = decision.pending_stops
@@ -124,6 +141,9 @@ class Simulator:
         car = self._fleet.get(decision.elevator_id)
         if car is None:
             raise ValueError(f"unknown elevator: {decision.elevator_id!r}")
+        motion = self._motion[car.id]
+        if motion is not None and not {request.origin, request.destination} <= motion.floors:
+            raise ValueError(f"elevator {car.id!r} must serve both endpoints")
         route = decision.pending_stops
         if not isinstance(route, tuple) or len(route) != len(car.pending_stops) + 2:
             raise ValueError("allocation must insert exactly two stops")
@@ -164,24 +184,35 @@ class Simulator:
                 continue
             stop, *remaining = car.pending_stops
             car.pending_stops = tuple(remaining)
-            distance = abs(stop.floor - car.last_floor)
-            if distance == 0:
+            motion = self._motion[car.id]
+            delay = (
+                motion.service_delay_ms(car.last_floor, stop.floor) if motion is not None
+                else abs(stop.floor - car.last_floor) * self._scenario.timing.travel_ms_per_floor
+            )
+            if delay == 0:
                 self._serve(car, stop)
                 if stop.pickup_ids or stop.dropoff_ids:
                     passenger_state_changed = True
             else:
-                travel_ms = distance * self._scenario.timing.travel_ms_per_floor
-                arrival = self._now_ms + travel_ms
+                arrival = self._now_ms + delay
                 car.active_stop = stop
                 car.arrival_at_ms = arrival
-                car.available_at_ms = arrival + self._scenario.timing.door_dwell_ms
+                car.departed_at_ms = self._now_ms
+                car.available_at_ms = arrival + self._dwell_ms(car, stop)
                 self._schedule(arrival, _Event.ARRIVAL, car.id)
         return passenger_state_changed
+
+    def _dwell_ms(self, car: Elevator, stop: Stop) -> Milliseconds:
+        motion = self._motion[car.id]
+        if motion is None:
+            return self._scenario.timing.door_dwell_ms
+        return motion.dwell_ms(stop.dropoff_ids + stop.pickup_ids, self._scenario.seed)
 
     def _serve(self, car: Elevator, stop: Stop) -> None:
         car.last_floor = stop.floor
         car.active_stop = None
         car.arrival_at_ms = None
+        car.departed_at_ms = None
         for id_ in stop.dropoff_ids:
             car.onboard_ids.remove(id_)
             self._passengers[id_] = replace(
@@ -196,8 +227,10 @@ class Simulator:
             self._passengers[id_] = replace(
                 self._passengers[id_], picked_up_at_ms=self._now_ms
             )
-        car.available_at_ms = self._now_ms + self._scenario.timing.door_dwell_ms
-        self._schedule(car.available_at_ms, _Event.DWELL_END, car.id)
+        dwell = self._dwell_ms(car, stop)
+        car.available_at_ms = self._now_ms + dwell if dwell else 0
+        if dwell:
+            self._schedule(car.available_at_ms, _Event.DWELL_END, car.id)
 
     def run(self) -> SimulationResult:
         snapshot = self.snapshot()
@@ -218,7 +251,7 @@ class Simulator:
             snapshot,
             count,
             total_journey,
-            total_journey / count if count else 0.0,
-            total_wait / count if count else 0.0,
+            float(total_journey / count) if count else 0.0,
+            float(total_wait / count) if count else 0.0,
             max_journey,
         )

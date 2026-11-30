@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from .motion import Milliseconds
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -16,22 +18,31 @@ class Floor:
 class Building:
     floors: tuple[Floor, ...]
     lobby_floor: int
+    allow_sparse_floors: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
-        if any(floor.index != index for index, floor in enumerate(self.floors)):
+        indices = tuple(floor.index for floor in self.floors)
+        if self.allow_sparse_floors and tuple(sorted(set(indices))) != indices:
+            raise ValueError("floors must be sorted and unique")
+        if not self.allow_sparse_floors and indices != tuple(range(len(indices))):
             raise ValueError("floors must be contiguous from zero")
         self.floor(self.lobby_floor)
 
     def floor(self, index: int) -> Floor:
-        if type(index) is not int or not 0 <= index < len(self.floors):
-            raise ValueError(f"invalid floor index: {index!r}")
-        return self.floors[index]
+        if type(index) is int:
+            if self.allow_sparse_floors:
+                for floor in self.floors:
+                    if floor.index == index:
+                        return floor
+            elif 0 <= index < len(self.floors):
+                return self.floors[index]
+        raise ValueError(f"invalid floor index: {index!r}")
 
 
 @dataclass(frozen=True)
 class PassengerRequest:
     id: str
-    requested_at_ms: int
+    requested_at_ms: Milliseconds
     origin: int
     destination: int
 
@@ -49,8 +60,9 @@ class Elevator:
         self.last_floor = start_floor
         self.onboard_ids: set[str] = set()
         self.active_stop: Stop | None = None
-        self.arrival_at_ms: int | None = None
-        self.available_at_ms = 0
+        self.arrival_at_ms: Milliseconds | None = None
+        self.departed_at_ms: Milliseconds | None = None
+        self.available_at_ms: Milliseconds = 0
         self.pending_stops: tuple[Stop, ...] = ()
 
     def snapshot(self) -> ElevatorSnapshot:
@@ -64,5 +76,6 @@ class Elevator:
             active_stop=self.active_stop,
             arrival_at_ms=self.arrival_at_ms,
             available_at_ms=self.available_at_ms,
-            pending_stops=tuple(self.pending_stops),
+            pending_stops=self.pending_stops,
+            departed_at_ms=self.departed_at_ms,
         )

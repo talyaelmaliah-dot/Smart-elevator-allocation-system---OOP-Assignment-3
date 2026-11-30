@@ -14,11 +14,15 @@ class Simulation(Protocol):
 
 SimulationFactory = Callable[[], Simulation]
 ScenarioLoader = Callable[[Path], tuple[Scenario, SimulationFactory]]
+ContractLoader = Callable[[Path, Path], tuple[Scenario, SimulationFactory]]
 
 
 class Controller:
-    def __init__(self, load_scenario: ScenarioLoader) -> None:
+    def __init__(
+        self, load_scenario: ScenarioLoader, load_contract: ContractLoader | None = None
+    ) -> None:
         self._load_scenario = load_scenario
+        self._load_contract = load_contract
         self._factory: SimulationFactory | None = None
         self._simulation: Simulation | None = None
         self.path: Path | None = None
@@ -26,8 +30,13 @@ class Controller:
         self.snapshot: SimulationSnapshot | None = None
         self.playing = False
 
-    def load(self, path: Path) -> None:
-        scenario, factory = self._load_scenario(path)
+    def load(self, path: Path, requests_path: Path | None = None) -> None:
+        if requests_path is None:
+            scenario, factory = self._load_scenario(path)
+        else:
+            if self._load_contract is None:
+                raise ValueError("shared-contract loading is unavailable")
+            scenario, factory = self._load_contract(path, requests_path)
         simulation = factory()
         snapshot = simulation.snapshot()
         self.pause()
@@ -85,7 +94,7 @@ def completed_metrics(snapshot: SimulationSnapshot) -> SimulationResult:
         snapshot,
         count,
         total_journey,
-        total_journey / count if count else 0.0,
-        total_wait / count if count else 0.0,
+        float(total_journey / count) if count else 0.0,
+        float(total_wait / count) if count else 0.0,
         max_journey,
     )
