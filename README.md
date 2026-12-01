@@ -68,6 +68,17 @@ Use **Step** and watch **Load (kg)**. Four passengers request a trip from floor
 lets it carry one simulated passenger per trip. The load returns to 0 at each
 drop-off before E1 heads back to the next pickup.
 
+## Two-elevator traffic demo
+
+```bash
+python -m smart_elevator examples/multi-elevator.config.json examples/multi-elevator.requests.csv --gui
+```
+
+This scenario has 12 passengers, simultaneous requests, later arrivals, and
+an express elevator that skips some floors. With the default insertion policy,
+watch **Load (kg)** reach 150/150 for E1 and 225/225 for E2 while other requests
+wait. A completed run shows 12 arrivals.
+
 ## Open questions for the lecturer
 
 - **Passenger weight.** Where should a passenger’s weight come from when neither `Request` nor `requests.csv` includes it? The simulator uses the documented 75 kg assumption and reports simulated `load_kg`.
