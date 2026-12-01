@@ -130,8 +130,8 @@ drop-off before E1 heads back to the next pickup.
 ## Open questions for the lecturer
 
 - **Passenger weight.** Where should a passenger’s weight come from when neither `Request` nor `requests.csv` includes it? The simulator uses the documented 75 kg assumption and reports simulated `load_kg`.
-- **Failed pickup.** Should a failed pickup be represented in `output.csv`, and if so, how? Both built-in policies plan within person and weight capacity. A capacity violation currently raises an error. Automatic resubmission with a new request ID after a failed pickup is pending. The CSV uses the three defined event names and requires a completed run.
-- **Random sequence.** Is byte-for-byte agreement between teams required, and which RNG, sampling order, and rounding should teams use? The current implementation uses Python’s seeded generator for demand and a seeded Gaussian draw per request ID with the assigned car’s distribution. It clamps the sample to the configured minimum and reuses it for exit. This defines repeatability within this implementation. Cross-team compatibility, passenger weight, and failed-pickup behavior are pending lecturer confirmation.
+- **Failed pickup.** The simulator resubmits a capacity-rejected pickup as a new request. The failed attempt keeps its original `ASSIGN` row in the CSV and contributes no journey metrics. Confirm this CSV convention with the lecturer.
+- **Random sequence.** Is byte-for-byte agreement between teams required, and which RNG, sampling order, and rounding should teams use? The current implementation uses Python’s seeded generator for demand and a seeded Gaussian draw per request ID with the assigned car’s distribution. It clamps the sample to the configured minimum and reuses it for exit. This defines repeatability within this implementation. Cross-team compatibility and the passenger-weight assumption are pending lecturer confirmation.
 
 ## Architecture and future work
 

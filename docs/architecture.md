@@ -116,3 +116,19 @@ Branch from the same reviewed planning commit. The integration lead owns root do
 Paths such as `simulator.py` and `allocation/` in the ownership table are relative to `src/smart_elevator/`. The domain branch owns any packaging entry point metadata and the pytest dev extra. Use `python -m smart_elevator <scenario.json>` for the GUI and support `--headless` and `--allocator {insertion,baseline}` through the same entry point. Default to insertion.
 
 The lead merges the contract foundation first, then simulator, allocation, and GUI. Begin component tests against the documented signatures and use local fakes until the foundation and earlier dependencies land. Keep cross-component tests in the assigned files and avoid a shared test fixture module. Before release, run the full suite, verify a saved workload replays to identical metrics, and record baseline and optimized results for all four traffic profiles with fixed seeds and identical fleet settings.
+
+## Failed pickup under the lecturer contract
+
+Python callers can pass `measured_weights_kg` to `Simulator`, keyed by initial
+request ID, to simulate a discrepancy between a forecast and the weight
+observed at boarding. The default observation is the passenger's forecast.
+The lecturer's configuration and request CSV formats remain unchanged.
+
+At the pickup stop, drop-offs free capacity first. When a passenger cannot
+board, the simulator cancels that attempt's remaining stops and submits an
+independent request at the failure timestamp with a fresh ID, the same
+endpoints, and the observed weight. Only successful boarding adds load.
+The new request starts its own wait and journey metrics. The previous attempt
+remains visible in the GUI and its CSV record contains only its original
+`ASSIGN` row. Confirm that convention with the lecturer if a downstream
+consumer requires exactly three rows for every ID.

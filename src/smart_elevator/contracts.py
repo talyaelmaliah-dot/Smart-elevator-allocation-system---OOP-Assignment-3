@@ -96,6 +96,7 @@ class PassengerProgress:
     elevator_id: str | None
     picked_up_at_ms: Milliseconds | None
     arrived_at_ms: Milliseconds | None
+    pickup_failed: bool = False
 
 
 @dataclass(frozen=True)
