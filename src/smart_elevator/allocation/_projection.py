@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from ..contracts import AllocationContext, ElevatorSnapshot, Stop
 from ..motion import Milliseconds
@@ -22,6 +23,11 @@ def project_route(
     pickups: dict[str, Milliseconds] = {}
     arrivals: dict[str, Milliseconds] = {}
 
+    motion = context.motion_for(elevator.id)
+    weights = {
+        request.id: Decimal(str(request.weight_kg)) for request in context.active_requests
+    } if motion is not None else {}
+
     def serve(stop: Stop, service_ms: Milliseconds) -> bool:
         for passenger_id in stop.dropoff_ids:
             if passenger_id not in onboard:
@@ -35,9 +41,10 @@ def project_route(
             onboard.add(passenger_id)
             pickups[passenger_id] = service_ms
 
-        return len(onboard) <= elevator.capacity
+        return len(onboard) <= elevator.capacity and (
+            motion is None or motion.can_carry(sum((weights[id_] for id_ in onboard), Decimal(0)))
+        )
 
-    motion = context.motion_for(elevator.id)
     floor = elevator.last_floor
     ready_ms = max(context.now_ms, elevator.available_at_ms)
     if elevator.active_stop is not None:

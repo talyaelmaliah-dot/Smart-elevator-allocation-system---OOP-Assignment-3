@@ -103,7 +103,8 @@ class ElevatorState:
             queue = (car.active_stop.floor, *queue)
             if motion is not None and car.departed_at_ms is not None:
                 floor = motion.floor_at(floor, car.active_stop.floor, now_ms - car.departed_at_ms)
-        return cls(car.id, Decimal(now_ms) / 1000, floor, queue, len(car.onboard_ids))
+        load_kg = float(car.load_kg) if car.load_kg is not None else None
+        return cls(car.id, Decimal(now_ms) / 1000, floor, queue, len(car.onboard_ids), load_kg)
 
 
 class DispatchPolicy(Protocol):

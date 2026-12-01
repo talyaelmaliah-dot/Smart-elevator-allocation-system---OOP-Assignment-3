@@ -45,6 +45,10 @@ class Simulator:
             for spec in sorted(scenario.elevators, key=lambda spec: spec.id)
         }
         self._motion = {spec.id: spec.motion for spec in scenario.elevators}
+        for car_id, car in self._fleet.items():
+            if self._motion[car_id] is not None:
+                car.load_kg = Decimal(0)
+        self._weights: dict[str, Decimal] = {}
         self._requests: dict[str, PassengerRequest] = {}
         self._passengers: dict[str, PassengerProgress] = {}
         self._waiting: dict[str, PassengerRequest] = {}
@@ -66,11 +70,21 @@ class Simulator:
             scenario.building.floor(request.destination)
             if request.origin == request.destination:
                 raise ValueError(f"request {request.id!r} has identical endpoints")
-            if scenario.seed is not None and not any(
-                motion is not None and {request.origin, request.destination} <= motion.floors
-                for motion in self._motion.values()
-            ):
+            raw_weight = request.weight_kg
+            if type(raw_weight) not in (int, float, Decimal):
+                raise ValueError(f"invalid passenger weight for {request.id!r}")
+            weight = Decimal(str(raw_weight))
+            if not weight.is_finite() or weight <= 0:
+                raise ValueError(f"invalid passenger weight for {request.id!r}")
+            serving_motions = [
+                motion for motion in self._motion.values()
+                if motion is not None and {request.origin, request.destination} <= motion.floors
+            ]
+            if scenario.seed is not None and not serving_motions:
                 raise ValueError(f"no elevator serves both endpoints of request {request.id!r}")
+            if serving_motions and not any(motion.can_carry(weight) for motion in serving_motions):
+                raise ValueError(f"no serving elevator can carry passenger {request.id!r}")
+            self._weights[request.id] = weight
             self._requests[request.id] = request
             self._schedule(request.requested_at_ms, _Event.SUBMISSION, request.id)
 
@@ -167,11 +181,23 @@ class Simulator:
 
         stops = route if car.active_stop is None else (car.active_stop,) + route
         load = len(car.onboard_ids)
+        weight = car.load_kg
         for stop in stops:
             load += len(stop.pickup_ids) - len(stop.dropoff_ids)
             if load > car.capacity:
                 raise ValueError(f"allocation exceeds capacity of elevator {car.id!r}")
+            if motion is not None:
+                assert weight is not None
+                weight = self._weight_after_stop(weight, stop)
+                if not motion.can_carry(weight):
+                    raise ValueError(f"allocation exceeds weight capacity of elevator {car.id!r}")
         return car
+
+    def _weight_after_stop(self, load: Decimal, stop: Stop) -> Decimal:
+        return (
+            load - sum(self._weights[id_] for id_ in stop.dropoff_ids)
+            + sum(self._weights[id_] for id_ in stop.pickup_ids)
+        )
 
     def _start_ready_cars(self) -> bool:
         passenger_state_changed = False
@@ -209,6 +235,13 @@ class Simulator:
         return motion.dwell_ms(stop.dropoff_ids + stop.pickup_ids, self._scenario.seed)
 
     def _serve(self, car: Elevator, stop: Stop) -> None:
+        motion = self._motion[car.id]
+        if motion is not None:
+            assert car.load_kg is not None
+            next_weight = self._weight_after_stop(car.load_kg, stop)
+            if not motion.can_carry(next_weight):
+                raise RuntimeError(f"weight capacity exceeded in elevator {car.id!r}")
+            car.load_kg = next_weight
         car.last_floor = stop.floor
         car.active_stop = None
         car.arrival_at_ms = None

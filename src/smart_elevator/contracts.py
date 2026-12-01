@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
@@ -62,6 +63,7 @@ class ElevatorSnapshot:
     available_at_ms: Milliseconds
     pending_stops: tuple[Stop, ...]
     departed_at_ms: Milliseconds | None = None
+    load_kg: Decimal | None = None
 
 
 @dataclass(frozen=True)
