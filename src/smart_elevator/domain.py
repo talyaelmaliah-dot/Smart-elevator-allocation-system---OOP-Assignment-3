@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from .motion import Milliseconds
 from typing import TYPE_CHECKING
@@ -45,6 +46,7 @@ class PassengerRequest:
     requested_at_ms: Milliseconds
     origin: int
     destination: int
+    weight_kg: int | float | Decimal = 75
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,7 @@ class Elevator:
         self.capacity = capacity
         self.last_floor = start_floor
         self.onboard_ids: set[str] = set()
+        self.load_kg: Decimal | None = None
         self.active_stop: Stop | None = None
         self.arrival_at_ms: Milliseconds | None = None
         self.departed_at_ms: Milliseconds | None = None
@@ -78,4 +81,5 @@ class Elevator:
             available_at_ms=self.available_at_ms,
             pending_stops=self.pending_stops,
             departed_at_ms=self.departed_at_ms,
+            load_kg=self.load_kg,
         )

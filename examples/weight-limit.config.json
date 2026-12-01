@@ -1,0 +1,21 @@
+{
+  "seed": 42,
+  "building": {
+    "name": "Weight limit demo",
+    "floors": {"min": 0, "max": 3},
+    "elevators": [
+      {
+        "id": "E1",
+        "floors": {"min": 0, "max": 3},
+        "initial_floor": 0,
+        "max_weight_kg": 75,
+        "max_persons": 4,
+        "door_open_s": 1,
+        "door_close_s": 1,
+        "max_speed_floors_per_s": 1,
+        "acceleration_floors_per_s2": 1,
+        "boarding_time_s": {"mean": 1, "std": 0, "min": 1}
+      }
+    ]
+  }
+}

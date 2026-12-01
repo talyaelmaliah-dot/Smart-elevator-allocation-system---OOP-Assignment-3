@@ -52,10 +52,26 @@ The [lecturer’s JSON Schema](src/smart_elevator/elevator-contract.schema.json)
 
 `ASSIGN` uses the request timestamp. `PICKUP` and `DROPOFF` use the time when the doors are fully open. Wait is pickup minus assignment, ride is drop-off minus pickup, and journey is drop-off minus assignment. Travel and door times are modeled per elevator. Physical durations are normally rounded to nanosecond precision, and fractional request timestamps are carried through in decimal milliseconds.
 
+## Weight limit demo
+
+Passengers loaded from the lecturer CSV have a simulated weight of 75 kg.
+Python callers can set `PassengerRequest.weight_kg` for individual passengers.
+Both policies check person count and predicted load at each stop. When a car
+is full, an additional pickup must follow a drop-off that leaves enough room.
+
+```bash
+python -m smart_elevator examples/weight-limit.config.json examples/weight-limit.requests.csv --gui
+```
+
+Use **Step** and watch **Load (kg)**. Four passengers request a trip from floor
+0 to floor 3. Although E1 has room for four people by count, its 75 kg limit
+lets it carry one simulated passenger per trip. The load returns to 0 at each
+drop-off before E1 heads back to the next pickup.
+
 ## Open questions for the lecturer
 
-- **Passenger weight.** Where should a passenger’s weight come from when neither `Request` nor `requests.csv` includes it? For now the simulator enforces `max_persons`, validates and retains `max_weight_kg`, and leaves the optional `load_kg` unset.
-- **Failed pickup.** Should a failed pickup be represented in `output.csv`, and if so, how? Both built-in policies plan within person capacity. The simulator currently rejects a capacity violation as an error. The CSV uses the three defined event names and requires a completed run.
+- **Passenger weight.** Where should a passenger’s weight come from when neither `Request` nor `requests.csv` includes it? The simulator uses the documented 75 kg assumption and reports simulated `load_kg`.
+- **Failed pickup.** Should a failed pickup be represented in `output.csv`, and if so, how? Both built-in policies plan within person and weight capacity. The simulator currently rejects a capacity violation as an error. The CSV uses the three defined event names and requires a completed run.
 - **Random sequence.** Is byte-for-byte agreement between teams required, and which RNG, sampling order, and rounding should teams use? The current implementation uses Python’s seeded generator for demand and a seeded Gaussian draw per request ID with the assigned car’s distribution. It clamps the sample to the configured minimum and reuses it for exit. This defines repeatability within this implementation. Cross-team compatibility, passenger weight, and failed-pickup behavior are pending lecturer confirmation.
 
 [Original v1 architecture](docs/architecture.md)

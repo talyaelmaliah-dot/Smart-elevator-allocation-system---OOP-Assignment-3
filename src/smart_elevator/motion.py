@@ -37,6 +37,9 @@ class CarMotion:
     acceleration_floors_per_s2: float
     boarding_time_s: BoardingTime
 
+    def can_carry(self, load_kg: Decimal) -> bool:
+        return load_kg <= Decimal(str(self.max_weight_kg))
+
     def _travel_phases(self, distance: int) -> tuple[float, float]:
         acceleration = self.acceleration_floors_per_s2
         ramp = min(self.max_speed_floors_per_s / acceleration, sqrt(distance / acceleration))

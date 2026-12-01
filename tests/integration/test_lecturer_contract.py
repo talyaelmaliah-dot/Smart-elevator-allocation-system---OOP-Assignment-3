@@ -9,9 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from smart_elevator.allocation import BaselineAllocator, InsertionAllocator
+
 from smart_elevator.__main__ import main, prepare_scenario
 from smart_elevator.allocation.external import ExternalAllocator
-from smart_elevator.contracts import TrafficProfile
+from smart_elevator.contracts import Allocator, TrafficProfile
+from smart_elevator.domain import PassengerRequest
 from smart_elevator.generator import RequestGenerator
 from smart_elevator.gui.controller import Controller
 from smart_elevator.lecturer import ElevatorState, Request, Response, load_config
@@ -204,7 +207,7 @@ def test_external_policy_sees_motion_and_capacity_and_validates_response(tmp_pat
     result = Simulator(scenario, requests, ExternalAllocator(config, policy)).run()
     assert policy.messages[1] == (
         Request("R2", Decimal("4"), -2, 6),
-        ElevatorState("E1", Decimal("4"), 3, (6,), persons=1),
+        ElevatorState("E1", Decimal("4"), 3, (6,), persons=1, load_kg=75),
     )
     first, second = result.snapshot.passengers
     assert first.arrived_at_ms < second.picked_up_at_ms
@@ -272,3 +275,29 @@ def test_sample_is_clamped_and_reused_for_exit(tmp_path: Path) -> None:
     assert passenger.picked_up_at_ms == 500
     assert passenger.arrived_at_ms == 6150  # 0.5 + 0.9 + 0.25 + 4 + 0.5
     assert result.snapshot.now_ms == 7300  # Exit takes the same 0.9 s.
+
+
+@pytest.mark.parametrize("allocator", [BaselineAllocator(), InsertionAllocator()])
+def test_full_elevator_unloads_before_traveling_to_another_pickup(allocator: Allocator) -> None:
+    config = load_config(EXAMPLES / "weight-limit.config.json")
+    requests = (
+        PassengerRequest("R1", 0, 0, 3, weight_kg=75),
+        PassengerRequest("R2", 1500, 1, 2, weight_kg=60),
+    )
+    simulator = Simulator(config.scenario(requests), requests, allocator)
+    seen_full = False
+    seen_second_stop = False
+    while not simulator.snapshot().finished:
+        snapshot = simulator.step()
+        car = snapshot.elevators[0]
+        assert car.load_kg is not None and 0 <= car.load_kg <= 75
+        if car.load_kg == 75:
+            seen_full = True
+            assert car.active_stop is None or car.active_stop.floor == 3
+        if car.active_stop is not None and car.active_stop.floor == 1:
+            seen_second_stop = True
+            assert car.load_kg == 0
+    assert seen_full and seen_second_stop
+    first, second = snapshot.passengers
+    assert first.arrived_at_ms < second.picked_up_at_ms
+    assert snapshot.elevators[0].load_kg == 0

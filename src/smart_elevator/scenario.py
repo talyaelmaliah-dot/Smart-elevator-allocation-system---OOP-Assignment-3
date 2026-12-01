@@ -120,7 +120,15 @@ def save_explicit_scenario(
         "timing": asdict(scenario.timing),
         "traffic": {
             "mode": "explicit",
-            "requests": [asdict(request) for request in _ordered(requests)],
+            "requests": [
+                {
+                    "id": request.id,
+                    "requested_at_ms": request.requested_at_ms,
+                    "origin": request.origin,
+                    "destination": request.destination,
+                }
+                for request in _ordered(requests)
+            ],
         },
     }
     _parse(data)

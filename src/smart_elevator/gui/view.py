@@ -81,7 +81,7 @@ class ElevatorWindow:
         ), height=6)
         self._cars = self._table(body, "Elevators", (
             ("Elevator", 90), ("Last floor", 80), ("State", 220),
-            ("Occupancy", 80), ("Onboard passengers", 160),
+            ("Occupancy", 80), ("Load (kg)", 100), ("Onboard passengers", 160),
         ), height=4)
         self._passengers = self._table(body, "Passengers", (
             ("Passenger", 90), ("From", 54), ("To", 54), ("State", 85),
@@ -198,9 +198,12 @@ class ElevatorWindow:
             state = ElevatorState.from_snapshot(car, snapshot.now_ms, motion)
             if car.active_stop is None:
                 parked[car.last_floor].append(car.id)
+            load = ""
+            if car.load_kg is not None and motion is not None:
+                load = f"{car.load_kg:f}/{motion.max_weight_kg}"
             car_rows.append((
                 car.id, state.floor, _car_status(car, snapshot.now_ms, motion),
-                f"{len(car.onboard_ids)}/{car.capacity}", ", ".join(car.onboard_ids),
+                f"{len(car.onboard_ids)}/{car.capacity}", load, ", ".join(car.onboard_ids),
             ))
         waiting: dict[int, list[str]] = defaultdict(list)
         passenger_rows = []
