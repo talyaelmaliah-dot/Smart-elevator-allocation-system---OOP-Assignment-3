@@ -18,7 +18,7 @@ from smart_elevator.domain import PassengerRequest
 from smart_elevator.generator import RequestGenerator
 from smart_elevator.gui.controller import Controller
 from smart_elevator.lecturer import ElevatorState, Request, Response, load_config
-from smart_elevator.request_csv import OUTPUT_HEADER, read_requests, write_requests
+from smart_elevator.request_csv import OUTPUT_HEADER, read_requests, write_output, write_requests
 from smart_elevator.simulator import Simulator
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
@@ -301,3 +301,50 @@ def test_full_elevator_unloads_before_traveling_to_another_pickup(allocator: All
     first, second = snapshot.passengers
     assert first.arrived_at_ms < second.picked_up_at_ms
     assert snapshot.elevators[0].load_kg == 0
+
+
+def test_measured_overload_retries_with_independent_request(tmp_path: Path) -> None:
+    data = json.loads((EXAMPLES / "weight-limit.config.json").read_text())
+    data["building"]["elevators"][0]["max_weight_kg"] = 150
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(data))
+    config = load_config(path)
+    requests = (
+        PassengerRequest("R1", 0, 0, 3),
+        PassengerRequest("R2", 0, 0, 3),
+        PassengerRequest("retry-1", 50000, 3, 0),
+    )
+    simulation = Simulator(
+        config.scenario(requests), requests, InsertionAllocator(),
+        measured_weights_kg={"R1": 100, "R2": 100},
+    )
+    snapshot = simulation.snapshot()
+    while not snapshot.finished:
+        snapshot = simulation.step()
+        assert 0 <= snapshot.elevators[0].load_kg <= 150
+    result = simulation.run()
+
+    assert result.completed_count == 3
+    failed, = (p for p in snapshot.passengers if p.pickup_failed)
+    retry, = (p for p in snapshot.passengers if p.request.id == "retry-2")
+    assert failed.picked_up_at_ms is None
+    assert failed.arrived_at_ms is None
+    assert retry.request.requested_at_ms > failed.request.requested_at_ms
+    assert retry.request.weight_kg == 100
+    assert (retry.request.origin, retry.request.destination) == (0, 3)
+    assert retry.picked_up_at_ms > retry.request.requested_at_ms
+    assert result.total_journey_ms == sum(
+        p.arrived_at_ms - p.request.requested_at_ms
+        for p in snapshot.passengers if not p.pickup_failed
+    )
+
+    output = tmp_path / "output.csv"
+    write_output(output, snapshot)
+    with output.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["event"] for row in rows if row["request_id"] == failed.request.id] == [
+        "ASSIGN",
+    ]
+    assert [row["event"] for row in rows if row["request_id"] == "retry-2"] == [
+        "ASSIGN", "PICKUP", "DROPOFF",
+    ]

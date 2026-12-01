@@ -29,6 +29,8 @@ def _car_status(
 
 
 def _passenger_status(passenger: PassengerProgress) -> str:
+    if passenger.pickup_failed:
+        return "Pickup failed"
     if passenger.arrived_at_ms is not None:
         return "Arrived"
     if passenger.picked_up_at_ms is not None:
@@ -210,7 +212,7 @@ class ElevatorWindow:
         for passenger in snapshot.passengers:
             request = passenger.request
             pickup, arrival = passenger.picked_up_at_ms, passenger.arrived_at_ms
-            if pickup is None:
+            if pickup is None and not passenger.pickup_failed:
                 waiting[request.origin].append(request.id)
             passenger_rows.append((
                 request.id, request.origin, request.destination,

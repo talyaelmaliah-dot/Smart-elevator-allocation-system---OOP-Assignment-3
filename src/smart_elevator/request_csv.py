@@ -79,6 +79,10 @@ def write_output(path: Path, snapshot: SimulationSnapshot) -> None:
     for passenger in snapshot.passengers:
         request = Request.from_passenger(passenger.request)
         assert passenger.elevator_id is not None
+        if passenger.pickup_failed:
+            events.append((request.time_s, 0, request.request_id, request.src, request.dst,
+                           passenger.elevator_id, "ASSIGN", request.src))
+            continue
         assert passenger.picked_up_at_ms is not None and passenger.arrived_at_ms is not None
         for order, (time, event, floor) in enumerate((
             (request.time_s, "ASSIGN", request.src),

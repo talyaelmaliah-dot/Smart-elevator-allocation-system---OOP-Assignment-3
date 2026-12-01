@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal
 from enum import IntEnum
 from heapq import heappop, heappush
 from itertools import count
+from random import Random
 
 from .contracts import (
     AllocationContext,
@@ -34,6 +36,8 @@ class Simulator:
         scenario: Scenario,
         requests: tuple[PassengerRequest, ...],
         allocator: Allocator,
+        *,
+        measured_weights_kg: Mapping[str, int | float | Decimal] | None = None,
     ) -> None:
         self._scenario = scenario
         self._allocator = allocator
@@ -54,6 +58,13 @@ class Simulator:
         self._waiting: dict[str, PassengerRequest] = {}
         self._active: dict[str, PassengerRequest] = {}
         self._completed = 0
+        self._failed = 0
+        self._retry_ids = count(1)
+        measured = measured_weights_kg or {}
+        self._has_measured_weights = bool(measured)
+        self._measured_weights: dict[str, Decimal] = {}
+        if measured.keys() - {request.id for request in requests}:
+            raise ValueError("measured weight supplied for an unknown request")
         for request in requests:
             if not isinstance(request.id, str) or not request.id:
                 raise ValueError("request ID must be a nonempty string")
@@ -70,23 +81,28 @@ class Simulator:
             scenario.building.floor(request.destination)
             if request.origin == request.destination:
                 raise ValueError(f"request {request.id!r} has identical endpoints")
-            raw_weight = request.weight_kg
-            if type(raw_weight) not in (int, float, Decimal):
-                raise ValueError(f"invalid passenger weight for {request.id!r}")
-            weight = Decimal(str(raw_weight))
-            if not weight.is_finite() or weight <= 0:
-                raise ValueError(f"invalid passenger weight for {request.id!r}")
+            weight = self._parse_weight(request.weight_kg, request.id)
+            actual = self._parse_weight(measured.get(request.id, weight), request.id)
+            self._measured_weights[request.id] = actual
             serving_motions = [
                 motion for motion in self._motion.values()
                 if motion is not None and {request.origin, request.destination} <= motion.floors
             ]
             if scenario.seed is not None and not serving_motions:
                 raise ValueError(f"no elevator serves both endpoints of request {request.id!r}")
-            if serving_motions and not any(motion.can_carry(weight) for motion in serving_motions):
+            if serving_motions and not any(motion.can_carry(max(weight, actual)) for motion in serving_motions):
                 raise ValueError(f"no serving elevator can carry passenger {request.id!r}")
             self._weights[request.id] = weight
             self._requests[request.id] = request
             self._schedule(request.requested_at_ms, _Event.SUBMISSION, request.id)
+
+    @staticmethod
+    def _parse_weight(raw: int | float | Decimal, request_id: str) -> Decimal:
+        if type(raw) in (int, float, Decimal):
+            weight = Decimal(str(raw))
+            if weight.is_finite() and weight > 0:
+                return weight
+        raise ValueError(f"invalid passenger weight for {request_id!r}")
 
     def _schedule(self, time_ms: Milliseconds, event: _Event, id_: str) -> None:
         heappush(self._events, (time_ms, event, id_, next(self._sequence)))
@@ -96,7 +112,7 @@ class Simulator:
             now_ms=self._now_ms,
             elevators=tuple(car.snapshot() for car in self._fleet.values()),
             passengers=tuple(self._passengers.values()),
-            finished=not self._events and self._completed == len(self._requests),
+            finished=not self._events and self._completed + self._failed == len(self._requests),
         )
 
     def step(self) -> SimulationSnapshot:
@@ -125,7 +141,7 @@ class Simulator:
                 return self._snapshot_after_step()
 
     def _snapshot_after_step(self) -> SimulationSnapshot:
-        if not self._events and self._completed != len(self._requests):
+        if not self._events and self._completed + self._failed != len(self._requests):
             raise RuntimeError("event queue exhausted with unfinished requests")
         return self.snapshot()
 
@@ -139,7 +155,10 @@ class Simulator:
                 self._scenario.elevators,
             )
             decision = self._allocator.allocate(request, context)
-            if decision is None and self._scenario.seed is not None:
+            if (
+                decision is None and self._scenario.seed is not None
+                and (not self._has_measured_weights or not self._events)
+            ):
                 raise ValueError(f"allocator must assign request {request.id!r} at submission")
             if decision is not None:
                 car = self._validate_decision(request, decision)
@@ -236,12 +255,6 @@ class Simulator:
 
     def _serve(self, car: Elevator, stop: Stop) -> None:
         motion = self._motion[car.id]
-        if motion is not None:
-            assert car.load_kg is not None
-            next_weight = self._weight_after_stop(car.load_kg, stop)
-            if not motion.can_carry(next_weight):
-                raise RuntimeError(f"weight capacity exceeded in elevator {car.id!r}")
-            car.load_kg = next_weight
         car.last_floor = stop.floor
         car.active_stop = None
         car.arrival_at_ms = None
@@ -253,17 +266,60 @@ class Simulator:
             )
             del self._active[id_]
             self._completed += 1
-        if len(car.onboard_ids) + len(stop.pickup_ids) > car.capacity:
-            raise RuntimeError(f"capacity exceeded in elevator {car.id!r}")
-        for id_ in stop.pickup_ids:
+        if car.load_kg is not None:
+            car.load_kg -= sum(self._measured_weights[id_] for id_ in stop.dropoff_ids)
+        pickup_ids = list(stop.pickup_ids)
+        if len(pickup_ids) > 1:
+            Random(f"{self._scenario.seed}:{car.id}:{self._now_ms}").shuffle(pickup_ids)
+        boarded = []
+        failed = []
+        for id_ in pickup_ids:
+            next_weight = None
+            if motion is not None:
+                assert car.load_kg is not None
+                next_weight = car.load_kg + self._measured_weights[id_]
+            if len(car.onboard_ids) >= car.capacity or (
+                motion is not None and next_weight is not None and not motion.can_carry(next_weight)
+            ):
+                failed.append(id_)
+                continue
+            car.load_kg = next_weight
             car.onboard_ids.add(id_)
+            boarded.append(id_)
+            self._weights[id_] = self._measured_weights[id_]
+            self._active[id_] = replace(self._active[id_], weight_kg=self._weights[id_])
             self._passengers[id_] = replace(
                 self._passengers[id_], picked_up_at_ms=self._now_ms
             )
-        dwell = self._dwell_ms(car, stop)
+        if failed:
+            self._retry_failed_pickups(car, failed)
+        dwell = self._dwell_ms(car, Stop(stop.floor, stop.dropoff_ids, tuple(boarded)))
         car.available_at_ms = self._now_ms + dwell if dwell else 0
         if dwell:
             self._schedule(car.available_at_ms, _Event.DWELL_END, car.id)
+
+    def _retry_failed_pickups(self, car: Elevator, failed: list[str]) -> None:
+        failed_ids = set(failed)
+        remaining = []
+        for stop in car.pending_stops:
+            dropoffs = tuple(id_ for id_ in stop.dropoff_ids if id_ not in failed_ids)
+            pickups = tuple(id_ for id_ in stop.pickup_ids if id_ not in failed_ids)
+            if dropoffs or pickups or not (stop.dropoff_ids or stop.pickup_ids):
+                remaining.append(Stop(stop.floor, dropoffs, pickups))
+        car.pending_stops = tuple(remaining)
+        for id_ in failed:
+            self._passengers[id_] = replace(self._passengers[id_], pickup_failed=True)
+            old_request = self._active.pop(id_)
+            self._failed += 1
+            retry_id = f"retry-{next(self._retry_ids)}"
+            while retry_id in self._requests:
+                retry_id = f"retry-{next(self._retry_ids)}"
+            weight = self._measured_weights[id_]
+            retry = replace(old_request, id=retry_id, requested_at_ms=self._now_ms, weight_kg=weight)
+            self._requests[retry_id] = retry
+            self._weights[retry_id] = weight
+            self._measured_weights[retry_id] = weight
+            self._schedule(self._now_ms, _Event.SUBMISSION, retry_id)
 
     def run(self) -> SimulationResult:
         snapshot = self.snapshot()
@@ -272,6 +328,8 @@ class Simulator:
 
         total_journey = total_wait = max_journey = 0
         for passenger in snapshot.passengers:
+            if passenger.pickup_failed:
+                continue
             requested = passenger.request.requested_at_ms
             assert passenger.arrived_at_ms is not None
             assert passenger.picked_up_at_ms is not None
