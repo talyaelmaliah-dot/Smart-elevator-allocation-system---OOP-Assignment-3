@@ -136,3 +136,32 @@ drop-off before E1 heads back to the next pickup.
 ## Architecture and future work
 
 The ESP32 integration over WiFi or BLE is planned as future work. [Original v1 architecture](docs/architecture.md)
+
+## Run dispatch on an ESP32-C6
+
+Connect the ESP32 and computer to the same local Wi-Fi network. In Thonny,
+save [esp32_dispatch.py](firmware/esp32_dispatch.py) to the MicroPython device
+as `esp32_dispatch.py`. With Wi-Fi already connected on the device, start the
+server in the Thonny Shell:
+
+```python
+import esp32_dispatch
+esp32_dispatch.serve()
+```
+
+Leave the Shell running. From the project directory on the computer, use
+the board's current IP address:
+
+```sh
+python -m smart_elevator examples/lecturer.config.json examples/lecturer.requests.csv --esp32-host 192.168.68.123
+```
+
+The board should print an assignment of R1 to E1, and the computer should
+write the resulting events to `output.csv`. Add `--gui` to watch the same
+scenario. Stop the board server with Ctrl+C in Thonny.
+
+The computer checks which cars can append the trip without exceeding
+capacity. The board estimates pickup time for those candidates from their
+queued stops and chooses the earliest, breaking ties by elevator ID. This
+is an append policy with estimated pickup times. The desktop insertion
+policy remains available for the benchmarks above.
