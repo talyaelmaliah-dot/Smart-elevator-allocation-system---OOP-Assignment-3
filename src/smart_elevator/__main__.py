@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .allocation import BaselineAllocator, InsertionAllocator
+from .allocation.esp32 import ESP32Allocator
 from .contracts import GeneratedTraffic, Scenario, TrafficProfile
 from .generator import RequestGenerator
 from .lecturer import load_config
@@ -18,9 +19,12 @@ ALLOCATORS = {"insertion": InsertionAllocator, "baseline": BaselineAllocator}
 
 
 def prepare_scenario(
-    path: Path, allocator: str, requests_path: Path | None = None
+    path: Path, allocator: str, requests_path: Path | None = None,
+    *, esp32_host: str | None = None,
 ) -> tuple[Scenario, Callable[[], Simulator]]:
     if requests_path is None:
+        if esp32_host is not None:
+            raise ValueError("ESP32 mode requires a config JSON and requests CSV")
         scenario = load_scenario(path)
         traffic = scenario.traffic
         requests = (
@@ -32,6 +36,8 @@ def prepare_scenario(
         config = load_config(path)
         requests = tuple(request.to_passenger() for request in read_requests(requests_path, config))
         scenario = config.scenario(requests)
+    if esp32_host is not None:
+        return scenario, lambda: Simulator(scenario, requests, ESP32Allocator(config, esp32_host))
     allocator_factory = ALLOCATORS[allocator]
 
     def create_simulator() -> Simulator:
@@ -77,7 +83,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--headless", action="store_true", help="run without Tkinter")
     mode.add_argument("--gui", action="store_true", help="open the desktop interface")
     parser.add_argument("--allocator", choices=ALLOCATORS, default="insertion")
+    parser.add_argument("--esp32-host", help="run dispatch on a Wi-Fi-connected ESP32")
     args = parser.parse_args(argv)
+
+    if args.esp32_host is not None and args.requests is None:
+        parser.error("--esp32-host requires a config JSON and requests CSV")
 
     headless = args.headless or (args.requests is not None and not args.gui)
     if args.output is not None and (args.requests is None or not headless):
@@ -87,7 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.scenario is None:
             parser.error("--headless requires a scenario path")
         try:
-            _, create_simulator = prepare_scenario(args.scenario, args.allocator, args.requests)
+            _, create_simulator = prepare_scenario(args.scenario, args.allocator, args.requests, esp32_host=args.esp32_host)
             result = create_simulator().run()
             if args.requests is not None:
                 output = args.output or Path("output.csv")
@@ -119,10 +129,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except TclError as exc:
         parser.exit(1, f"{parser.prog}: could not open the GUI ({exc})\n")
     controller = Controller(
-        lambda path: prepare_scenario(path, args.allocator),
-        lambda path, requests: prepare_scenario(path, args.allocator, requests),
+        lambda path: prepare_scenario(path, args.allocator, esp32_host=args.esp32_host),
+        lambda path, requests: prepare_scenario(path, args.allocator, requests, esp32_host=args.esp32_host),
     )
-    window = ElevatorWindow(root, controller, args.allocator)
+    window = ElevatorWindow(root, controller, "esp32" if args.esp32_host else args.allocator)
     if args.scenario is not None:
         window.load(args.scenario, args.requests)
     root.mainloop()

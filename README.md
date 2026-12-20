@@ -133,6 +133,44 @@ drop-off before E1 heads back to the next pickup.
 - **Failed pickup.** The simulator resubmits a capacity-rejected pickup as a new request. The failed attempt keeps its original `ASSIGN` row in the CSV and contributes no journey metrics. Confirm this CSV convention with the lecturer.
 - **Random sequence.** Is byte-for-byte agreement between teams required, and which RNG, sampling order, and rounding should teams use? The current implementation uses Python’s seeded generator for demand and a seeded Gaussian draw per request ID with the assigned car’s distribution. It clamps the sample to the configured minimum and reuses it for exit. This defines repeatability within this implementation. Cross-team compatibility and the passenger-weight assumption are pending lecturer confirmation.
 
-## Architecture and future work
+## Architecture
 
-The ESP32 integration over WiFi or BLE is planned as future work. [Original v1 architecture](docs/architecture.md)
+[Original v1 architecture](docs/architecture.md)
+
+## Run dispatch on an ESP32-C6
+
+Connect the ESP32 and computer to the same local Wi-Fi network. In Thonny,
+save [esp32_dispatch.py](firmware/esp32_dispatch.py) to the MicroPython device
+as `esp32_dispatch.py`. With Wi-Fi already connected on the device, start the
+server in the Thonny Shell:
+
+```python
+import esp32_dispatch
+esp32_dispatch.serve()
+```
+
+Leave the Shell running. From the project directory on the computer, use
+the board's current IP address:
+
+```sh
+python -m smart_elevator examples/lecturer.config.json examples/lecturer.requests.csv --esp32-host 192.168.68.123
+```
+
+The board should print an assignment of R1 to E1, and the computer should
+write the resulting events to `output.csv`. Add `--gui` to watch the same
+scenario. Stop the board server with Ctrl+C in Thonny.
+
+The computer checks which cars can append the trip without exceeding
+capacity. The board estimates pickup time for those candidates from their
+queued stops and chooses the earliest, breaking ties by elevator ID. This
+is an append policy with estimated pickup times. The desktop insertion
+policy remains available for the benchmarks above.
+
+### Hardware validation
+
+The simulator was run on a Mac with dispatch handled over Wi-Fi by a physical
+Waveshare ESP32-C6-Zero running MicroPython. In the lecturer example, the board
+selected E1 for request R1 from floor −2 to floor 12. The simulator recorded
+assignment, pickup, and drop-off in the output CSV. In the two-elevator GUI
+demo, the board assigned requests to both E1 and E2, and the simulator reported
+12 completed trips.
