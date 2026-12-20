@@ -38,6 +38,7 @@ def assign(message):
 
 def serve():
     server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         server.bind(("0.0.0.0", 8765))
         server.listen(2)
